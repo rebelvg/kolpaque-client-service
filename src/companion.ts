@@ -7,7 +7,12 @@ import { join } from 'node:path';
 import type { PushSubscription } from 'web-push';
 
 import { MongoCollections } from './mongo';
-import { forwardPush, parsePushSubscription, vapidDetails } from './web-push';
+import {
+  forwardPush,
+  parsePushSubscription,
+  pushErrorMessage,
+  vapidDetails,
+} from './web-push';
 
 const companionPath = '/companion';
 const apiPath = `${companionPath}/api/v1`;
@@ -266,12 +271,16 @@ router.post('/events', async (ctx) => {
   }
 
   const subscription = reserved.active.subscription;
-  const response = await forwardPush(
+  const result = await forwardPush(
     subscription,
     JSON.stringify({ v: 1, id, pairingId, iv, ciphertext }),
     vapidDetails(),
   );
-  if (response === 404 || response === 410) {
+  if (
+    result.status === 404 ||
+    result.status === 410 ||
+    result.reason === 'VapidPkHashMismatch'
+  ) {
     await desktops().updateOne(
       {
         ...pairing,
@@ -282,8 +291,19 @@ router.post('/events', async (ctx) => {
     );
     ctx.throw(410, 'The phone needs to re-enable notifications.');
   }
-  if (response < 200 || response >= 300) {
-    ctx.throw(502, 'The push service could not accept the alert.');
+  if (
+    result.status === undefined ||
+    result.status < 200 ||
+    result.status >= 300
+  ) {
+    console.warn(
+      'companion_push_failed',
+      result.status ?? 'no_http_response',
+      result.reason ?? 'unknown',
+    );
+    ctx.status = 502;
+    ctx.body = { error: pushErrorMessage(result) };
+    return;
   }
   ctx.status = 204;
 });
