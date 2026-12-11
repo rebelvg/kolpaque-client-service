@@ -1,9 +1,14 @@
-/* global companionStorage, decodeBase64Url */
+/* global companionStorage, decodeBase64Url, jsQR */
 const statusText = document.querySelector('#status');
 const message = document.querySelector('#message');
 const install = document.querySelector('#install');
 const form = document.querySelector('#pairing');
 const code = document.querySelector('#code');
+const scan = document.querySelector('#scan');
+const scanner = document.querySelector('#scanner');
+const video = document.querySelector('#camera');
+const scanned = document.querySelector('#scanned');
+const confirmPairing = document.querySelector('#confirm-pairing');
 const enable = document.querySelector('#enable');
 const alertName = document.querySelector('#alert-name');
 const alertTime = document.querySelector('#alert-time');
@@ -14,9 +19,49 @@ let subscription;
 let pairing = {};
 let readyToSubscribe = false;
 let busy = false;
+let scanSession;
+let scannedCode = takePairingLink();
 let selectedAlertId = location.hash.slice(1);
 
+function pairingCode(value) {
+  const [version, id, token, key, extra] = value.trim().split('.');
+  if (
+    version === 'klpq1' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+      id ?? '',
+    ) &&
+    /^[A-Za-z0-9_-]{43}$/.test(token ?? '') &&
+    /^[A-Za-z0-9_-]{43}$/.test(key ?? '') &&
+    extra === undefined
+  ) {
+    return { id, token, key };
+  }
+}
+
+function readPairingLink(url) {
+  if (
+    url.origin === location.origin &&
+    url.pathname === location.pathname &&
+    !url.search &&
+    !url.username &&
+    !url.password &&
+    url.hash.startsWith('#pair=')
+  ) {
+    const value = url.hash.slice('#pair='.length);
+    if (pairingCode(value)) return value;
+  }
+}
+
+function takePairingLink() {
+  const url = new URL(location.href);
+  if (!url.hash.startsWith('#pair=')) return;
+  const value = readPairingLink(url);
+  history.replaceState(history.state, '', url.pathname + url.search);
+  return value;
+}
+
 function inform(text) {
+  if (message.textContent === text) return;
   message.textContent = text;
   message.hidden = !text;
 }
@@ -44,8 +89,18 @@ async function request(path, { method = 'GET', body, credential } = {}) {
 }
 
 function showControls() {
-  form.hidden = !registration || Boolean(pairing.active || pairing.pending);
+  const canPair = Boolean(registration && !pairing.active && !pairing.pending);
+  const showForm = canPair && !scannedCode && !scanSession;
+  form.hidden = !showForm;
   form.querySelector('button').disabled = busy || !publicKey;
+  scan.hidden =
+    !showForm ||
+    !navigator.mediaDevices?.getUserMedia ||
+    typeof jsQR !== 'function';
+  scan.disabled = busy || !publicKey;
+  scanner.hidden = !scanSession;
+  scanned.hidden = !canPair || !scannedCode;
+  confirmPairing.disabled = busy || !publicKey;
   enable.hidden = !readyToSubscribe;
   enable.disabled = busy;
 }
@@ -60,7 +115,7 @@ async function checkPairing() {
   const phone = pairing.pending ?? pairing.active;
   if (!phone) {
     statusText.textContent =
-      'Get a pairing code from Kolpaque desktop settings.';
+      'Open Phone Companion in Kolpaque desktop settings to get a pairing code.';
     return;
   }
 
@@ -145,40 +200,164 @@ async function run(action) {
   }
 }
 
-form.addEventListener('submit', (event) => {
-  event.preventDefault();
-  void run(async () => {
-    const [version, id, token, key, extra] = code.value.trim().split('.');
-    if (
-      version !== 'klpq1' ||
-      !/^[0-9a-f-]{36}$/.test(id ?? '') ||
-      !/^[A-Za-z0-9_-]{43}$/.test(token ?? '') ||
-      !/^[A-Za-z0-9_-]{43}$/.test(key ?? '') ||
-      extra !== undefined
-    ) {
-      inform('Paste the complete pairing code from the desktop app.');
+async function claimPairing(value) {
+  if (pairing.active || pairing.pending) return;
+  const invitation = pairingCode(value);
+  if (!invitation) {
+    inform('Use the complete pairing code from the desktop app.');
+    return;
+  }
+
+  const { id, token, key } = invitation;
+  const encryptionKey = await crypto.subtle.importKey(
+    'raw',
+    decodeBase64Url(key),
+    'AES-GCM',
+    false,
+    ['decrypt'],
+  );
+  let credential;
+  try {
+    ({ credential } = await request('claims', {
+      method: 'POST',
+      body: { id, token },
+    }));
+  } catch (error) {
+    if (error.status === 410) {
+      scannedCode = undefined;
+      code.value = '';
+    }
+    throw error;
+  }
+  await savePairing({ pending: { id, credential, key: encryptionKey } });
+  scannedCode = undefined;
+  code.value = '';
+  await checkPairing();
+}
+
+function stopScan() {
+  if (!scanSession) return;
+  cancelAnimationFrame(scanSession.frame);
+  scanSession.stream?.getTracks().forEach((track) => track.stop());
+  scanSession = undefined;
+  video.srcObject = null;
+  showControls();
+}
+
+async function startScan() {
+  if (scanSession || scan.disabled || scan.hidden) return;
+  const session = {};
+  scanSession = session;
+  inform('');
+  showControls();
+
+  function cameraUnavailable() {
+    if (scanSession !== session) return;
+    stopScan();
+    inform(
+      'The camera is unavailable. You can enter the pairing code manually.',
+    );
+  }
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' } },
+      audio: false,
+    });
+    if (scanSession !== session) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    session.stream = stream;
+    video.srcObject = stream;
+    await video.play();
+
+    if (scanSession !== session) return;
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) {
+      cameraUnavailable();
       return;
     }
 
-    const encryptionKey = await crypto.subtle.importKey(
-      'raw',
-      decodeBase64Url(key),
-      'AES-GCM',
-      false,
-      ['decrypt'],
-    );
-    const { credential } = await request('claims', {
-      method: 'POST',
-      body: { id, token },
-    });
-    await savePairing({
-      ...pairing,
-      pending: { id, credential, key: encryptionKey },
-    });
-    code.value = '';
-    await checkPairing();
-  });
+    let lastFrame = 0;
+    function decodeFrame(now) {
+      if (scanSession !== session) return;
+      if (video.readyState >= 2 && video.videoWidth && now - lastFrame >= 120) {
+        lastFrame = now;
+        const scale = Math.min(
+          1,
+          640 / Math.max(video.videoWidth, video.videoHeight),
+        );
+        const width = Math.max(1, Math.round(video.videoWidth * scale));
+        const height = Math.max(1, Math.round(video.videoHeight * scale));
+        if (canvas.width !== width || canvas.height !== height) {
+          canvas.width = width;
+          canvas.height = height;
+        }
+        let result;
+        try {
+          context.drawImage(video, 0, 0, width, height);
+          const frame = context.getImageData(0, 0, width, height);
+          result = jsQR(frame.data, width, height, {
+            inversionAttempts: 'dontInvert',
+          });
+        } catch {
+          cameraUnavailable();
+          return;
+        }
+        if (result) {
+          let link;
+          try {
+            link = new URL(result.data);
+          } catch {
+            // A QR code can contain arbitrary text.
+          }
+          scannedCode = link && readPairingLink(link);
+          if (scannedCode) {
+            stopScan();
+            inform('');
+            return;
+          }
+          inform('Scan the pairing QR code from Kolpaque desktop settings.');
+        }
+      }
+      session.frame = requestAnimationFrame(decodeFrame);
+    }
+    session.frame = requestAnimationFrame(decodeFrame);
+  } catch {
+    cameraUnavailable();
+  }
+}
+
+scan.addEventListener('click', () => void startScan());
+document.querySelector('#stop-scan').addEventListener('click', () => {
+  stopScan();
+  inform('');
 });
+document.querySelector('#clear-scan').addEventListener('click', () => {
+  scannedCode = undefined;
+  showControls();
+});
+confirmPairing.addEventListener('click', () => {
+  if (scannedCode) void run(() => claimPairing(scannedCode));
+});
+form.addEventListener('submit', (event) => {
+  event.preventDefault();
+  void run(() => claimPairing(code.value));
+});
+window.addEventListener('hashchange', () => {
+  const value = takePairingLink();
+  if (registration && value && !busy && !pairing.active && !pairing.pending) {
+    stopScan();
+    scannedCode = value;
+    showControls();
+  }
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopScan();
+});
+window.addEventListener('pagehide', stopScan);
 
 enable.addEventListener('click', () => {
   if (!readyToSubscribe) return;
@@ -222,6 +401,7 @@ async function initialize() {
     /iPhone|iPad|iPod/.test(navigator.userAgent) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   if (appleMobile && !standalone) {
+    scannedCode = undefined;
     install.hidden = false;
     statusText.textContent = 'Install to receive notifications.';
     return;
@@ -261,12 +441,13 @@ async function refresh() {
   }
   pairing = (await companionStorage.read('pairing')) ?? {};
   await checkPairing();
+  if (pairing.active || pairing.pending) scannedCode = undefined;
   await showAlert(selectedAlertId);
 }
 
 void run(initialize);
 window.addEventListener('focus', () => {
-  if (registration?.active) void run(refresh);
+  if (registration?.active && !scanSession) void run(refresh);
 });
 window.addEventListener('online', () => {
   if (registration?.active) void run(refresh);

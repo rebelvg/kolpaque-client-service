@@ -317,6 +317,7 @@ export const companionMiddleware: Middleware = async (ctx, next) => {
   ctx.set('Cache-Control', 'no-store');
   ctx.set('Referrer-Policy', 'no-referrer');
   ctx.set('X-Content-Type-Options', 'nosniff');
+  ctx.set('Permissions-Policy', 'camera=(self), microphone=()');
   ctx.set(
     'Content-Security-Policy',
     "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
@@ -359,6 +360,11 @@ export const companionMiddleware: Middleware = async (ctx, next) => {
     return;
   }
   const asset = assets.get(ctx.path.slice(companionPath.length + 1));
+  if (ctx.path === `${companionPath}/qr-decoder.js`) {
+    ctx.type = 'js';
+    ctx.body = createReadStream(require.resolve('jsqr'));
+    return;
+  }
   if (asset) {
     const [file, type] = asset;
     ctx.type = type;

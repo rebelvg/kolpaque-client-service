@@ -57,14 +57,27 @@ section {
 }
 
 form,
+#scan,
+#scanner,
+#scanned,
 #enable,
 #install,
 #message {
   margin-top: 1rem;
 }
-form {
+form,
+#scanner,
+#scanned {
   display: grid;
   gap: 0.5rem;
+}
+#camera {
+  display: block;
+  width: 100%;
+  max-height: 45vh;
+  background: #141823;
+  border-radius: 0.6rem;
+  object-fit: contain;
 }
 [hidden] {
   display: none !important;
