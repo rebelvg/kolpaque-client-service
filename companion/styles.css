@@ -88,6 +88,7 @@ time {
 }
 
 input,
+select,
 button {
   box-sizing: border-box;
   width: 100%;
@@ -97,7 +98,8 @@ button {
   font: inherit;
 }
 
-input {
+input,
+select {
   color: inherit;
   background: #141823;
   border: 1px solid #68728c;
@@ -110,10 +112,35 @@ button {
   cursor: pointer;
 }
 button:disabled,
+select:disabled,
 input:disabled {
   opacity: 0.6;
   cursor: default;
 }
+label + select,
+#alert-mode-status {
+  margin-top: 0.45rem;
+}
+
+#live-list {
+  list-style: none;
+  margin: 0.6rem 0 0;
+  padding: 0;
+}
+
+#live-list li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.2rem 1rem;
+  padding: 0.55rem 0;
+  border-top: 1px solid #394157;
+}
+
+#live-list small {
+  color: #bcc3d4;
+}
+
 :focus-visible {
   outline: 2px solid #c7d7ff;
   outline-offset: 3px;

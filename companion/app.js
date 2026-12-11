@@ -1,4 +1,4 @@
-/* global companionStorage, decodeBase64Url, jsQR */
+/* global companionStorage, companionLiveView, decodeBase64Url, jsQR */
 const statusText = document.querySelector('#status');
 const message = document.querySelector('#message');
 const install = document.querySelector('#install');
@@ -19,6 +19,8 @@ let subscription;
 let pairing = {};
 let readyToSubscribe = false;
 let busy = false;
+let actionGeneration = 0;
+let refreshingLive = false;
 let scanSession;
 let scannedCode = takePairingLink();
 let selectedAlertId = location.hash.slice(1);
@@ -103,11 +105,13 @@ function showControls() {
   confirmPairing.disabled = busy || !publicKey;
   enable.hidden = !readyToSubscribe;
   enable.disabled = busy;
+  companionLiveView.setBusy(busy);
 }
 
 async function savePairing(next) {
   await companionStorage.write('pairing', next);
   pairing = next;
+  companionLiveView.setPairing(next.active);
 }
 
 async function checkPairing() {
@@ -136,6 +140,7 @@ async function checkPairing() {
   if (state.paired && pairing.pending) {
     await savePairing({ active: phone });
   }
+  if (state.paired) await companionLiveView.update(phone, state);
 
   if (Notification.permission === 'denied') {
     statusText.textContent =
@@ -184,6 +189,7 @@ async function showAlert(requestedId) {
 async function run(action) {
   if (busy) return;
   busy = true;
+  actionGeneration++;
   showControls();
   inform('');
   try {
@@ -199,6 +205,31 @@ async function run(action) {
     showControls();
   }
 }
+
+companionLiveView.modeInput.addEventListener('change', () => {
+  const phone = pairing.active;
+  if (!phone || busy) return;
+  const mode = companionLiveView.modeInput.value;
+  void run(async () => {
+    companionLiveView.showModeMessage('');
+    try {
+      await request('alerts', {
+        method: 'PUT',
+        credential: phone.credential,
+        body: { mode },
+      });
+      companionLiveView.confirmMode(mode);
+      companionLiveView.showModeMessage('Phone alert setting saved.');
+    } catch (error) {
+      companionLiveView.confirmMode();
+      companionLiveView.showModeMessage(
+        error.status
+          ? error.message
+          : 'Could not save your phone alert setting. Try again when online.',
+      );
+    }
+  });
+});
 
 async function claimPairing(value) {
   if (pairing.active || pairing.pending) return;
@@ -356,6 +387,7 @@ window.addEventListener('hashchange', () => {
 });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) stopScan();
+  else void refreshLive();
 });
 window.addEventListener('pagehide', stopScan);
 
@@ -416,6 +448,7 @@ async function initialize() {
   }
 
   pairing = (await companionStorage.read('pairing')) ?? {};
+  companionLiveView.setPairing(pairing.active);
   await showAlert(selectedAlertId);
   navigator.serviceWorker.addEventListener('message', (event) => {
     if (event.data?.type === 'companion-alert') {
@@ -440,12 +473,42 @@ async function refresh() {
     }
   }
   pairing = (await companionStorage.read('pairing')) ?? {};
+  companionLiveView.setPairing(pairing.active);
   await checkPairing();
   if (pairing.active || pairing.pending) scannedCode = undefined;
   await showAlert(selectedAlertId);
 }
 
+async function refreshLive() {
+  const phone = pairing.active;
+  if (!phone || document.hidden) return;
+  companionLiveView.showAge();
+  if (busy || refreshingLive) return;
+  refreshingLive = true;
+  const generation = actionGeneration;
+  try {
+    const state = await request('phone', { credential: phone.credential });
+    if (generation === actionGeneration && pairing.active?.id === phone.id) {
+      await companionLiveView.update(phone, state);
+    }
+  } catch (error) {
+    if (
+      error.status === 410 &&
+      generation === actionGeneration &&
+      pairing.active?.id === phone.id
+    ) {
+      await run(async () => {
+        await savePairing({});
+        await checkPairing();
+      });
+    }
+  } finally {
+    refreshingLive = false;
+  }
+}
+
 void run(initialize);
+setInterval(() => void refreshLive(), 15_000);
 window.addEventListener('focus', () => {
   if (registration?.active && !scanSession) void run(refresh);
 });

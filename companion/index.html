@@ -10,6 +10,7 @@
     <link rel="stylesheet" href="./styles.css" />
     <script defer src="./storage.js"></script>
     <script defer src="./qr-decoder.js"></script>
+    <script defer src="./live.js"></script>
     <script defer src="./app.js"></script>
   </head>
   <body>
@@ -61,6 +62,26 @@
 
         <button id="enable" type="button" hidden>Enable notifications</button>
         <p id="message" role="status" hidden></p>
+      </section>
+
+      <section id="live-channels" aria-labelledby="live-title" hidden>
+        <h2 id="live-title">Live channels</h2>
+        <p id="live-status" role="status">
+          Waiting for the desktop to send its live list.
+        </p>
+        <ul id="live-list" hidden></ul>
+      </section>
+
+      <section id="phone-alerts" aria-labelledby="phone-alerts-title" hidden>
+        <h2 id="phone-alerts-title">Phone alerts</h2>
+        <label for="alert-mode">Notify me about</label>
+        <select id="alert-mode">
+          <option value="desktop">Use desktop defaults</option>
+          <option value="all">All channels</option>
+          <option value="pinned">Pinned channels only</option>
+          <option value="off">Turn off live alerts</option>
+        </select>
+        <p id="alert-mode-status" role="status" hidden></p>
       </section>
 
       <section aria-labelledby="alert-title">

@@ -18,6 +18,7 @@ const companionPath = '/companion';
 const apiPath = `${companionPath}/api/v1`;
 const router = new Router({ prefix: apiPath });
 const parseJson = bodyParser({ enableTypes: ['json'], jsonLimit: '8kb' });
+const parseLiveJson = bodyParser({ enableTypes: ['json'], jsonLimit: '640kb' });
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const secretPattern = /^[A-Za-z0-9_-]{43}$/;
 const fiveMinutes = 5 * 60 * 1000;
@@ -29,11 +30,21 @@ interface PendingPairing {
   expiresAt: Date;
 }
 
+type AlertMode = 'desktop' | 'all' | 'pinned' | 'off';
+
+interface LiveSnapshot {
+  iv: string;
+  ciphertext: string;
+  updatedAt: Date;
+}
+
 interface ActivePairing {
   id: string;
   browserHash: string;
   subscription?: PushSubscription;
   sentIds: string[];
+  alertMode?: AlertMode;
+  liveChannels?: LiveSnapshot;
 }
 
 interface Desktop {
@@ -44,6 +55,7 @@ interface Desktop {
 
 const desktops = () =>
   MongoCollections.getCollection<Desktop>('companionDesktops');
+const desktopStatusProjection = { 'active.liveChannels': 0 };
 
 export async function initializeCompanion() {
   if (!vapidDetails()) {
@@ -115,6 +127,7 @@ function rateLimit(ctx: Context, key: string, limit: number) {
 function status(record: Desktop | null) {
   return {
     activeId: record?.active?.id ?? null,
+    alertMode: record?.active?.alertMode ?? 'desktop',
     subscribed: Boolean(record?.active?.subscription),
     pendingId:
       record?.pending && record.pending.expiresAt > new Date()
@@ -128,7 +141,12 @@ router.get('/config', (ctx) => {
 });
 
 router.get('/desktop', async (ctx) => {
-  ctx.body = status(await desktops().findOne({ _id: desktopId(ctx) }));
+  ctx.body = status(
+    await desktops().findOne(
+      { _id: desktopId(ctx) },
+      { projection: desktopStatusProjection },
+    ),
+  );
 });
 
 router.post('/invites', async (ctx) => {
@@ -143,7 +161,7 @@ router.post('/invites', async (ctx) => {
   const record = await desktops().findOneAndUpdate(
     { _id },
     { $set: { pending: { id, enrollmentHash: hash(token), expiresAt } } },
-    { upsert: true, returnDocument: 'after' },
+    { upsert: true, returnDocument: 'after', projection: desktopStatusProjection },
   );
   ctx.status = 201;
   ctx.body = { ...status(record), expiresAt: expiresAt.toISOString() };
@@ -184,6 +202,8 @@ router.get('/phone', async (ctx) => {
     ctx.body = {
       paired: true,
       subscribed: Boolean(active.active.subscription),
+      alertMode: active.active.alertMode ?? 'desktop',
+      liveChannels: active.active.liveChannels ?? null,
     };
     return;
   }
@@ -197,6 +217,55 @@ router.get('/phone', async (ctx) => {
     ctx.throw(410, 'This pairing is no longer available.');
   }
   ctx.body = { paired: false, subscribed: false };
+});
+
+router.put('/alerts', async (ctx) => {
+  const { id, browserHash } = browserIdentity(ctx);
+  const { mode } = jsonObject(ctx.request.body);
+  if (
+    mode !== 'desktop' &&
+    mode !== 'all' &&
+    mode !== 'pinned' &&
+    mode !== 'off'
+  ) {
+    return ctx.throw(400, 'Invalid phone alert setting.');
+  }
+
+  const result = await desktops().updateOne(
+    { 'active.id': id, 'active.browserHash': browserHash },
+    { $set: { 'active.alertMode': mode } },
+  );
+  if (!result.matchedCount) {
+    ctx.throw(410, 'This pairing is no longer available.');
+  }
+  ctx.status = 204;
+});
+
+router.put('/live', async (ctx) => {
+  const _id = desktopId(ctx);
+  const { pairingId, iv, ciphertext } = jsonObject(ctx.request.body);
+  if (
+    !isId(pairingId) ||
+    typeof iv !== 'string' ||
+    !/^[A-Za-z0-9_-]{16}$/.test(iv) ||
+    typeof ciphertext !== 'string' ||
+    !/^[A-Za-z0-9_-]{23,600000}$/.test(ciphertext)
+  ) {
+    return ctx.throw(400, 'Invalid live-channel snapshot.');
+  }
+
+  const result = await desktops().updateOne(
+    { _id, 'active.id': pairingId },
+    {
+      $set: {
+        'active.liveChannels': { iv, ciphertext, updatedAt: new Date() },
+      },
+    },
+  );
+  if (!result.matchedCount) {
+    ctx.throw(409, 'The phone pairing changed.');
+  }
+  ctx.status = 204;
 });
 
 router.put('/subscription', async (ctx) => {
@@ -260,7 +329,7 @@ router.post('/events', async (ctx) => {
   const reserved = await desktops().findOneAndUpdate(
     filter,
     { $push: { 'active.sentIds': { $each: [id], $slice: -128 } } },
-    { returnDocument: 'after' },
+    { returnDocument: 'after', projection: { 'active.subscription': 1 } },
   );
   if (!reserved) {
     if (await desktops().findOne({ ...pairing, 'active.sentIds': id })) {
@@ -317,6 +386,7 @@ const routes: Middleware = router.routes();
 const assets = new Map([
   ['', ['index.html', 'html']],
   ['app.js', ['app.js', 'js']],
+  ['live.js', ['live.js', 'js']],
   ['storage.js', ['storage.js', 'js']],
   ['sw.js', ['sw.js', 'js']],
   ['styles.css', ['styles.css', 'css']],
@@ -355,7 +425,9 @@ export const companionMiddleware: Middleware = async (ctx, next) => {
       ) {
         rateLimit(ctx, `enrollment:${address}`, 120);
       }
-      await parseJson(ctx, () => routes(ctx, async () => {}));
+      const parseBody =
+        ctx.path === `${apiPath}/live` ? parseLiveJson : parseJson;
+      await parseBody(ctx, () => routes(ctx, async () => {}));
     } catch (error) {
       ctx.status = error.status ?? 500;
       ctx.body = {
