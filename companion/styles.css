@@ -129,12 +129,28 @@ label + select,
 }
 
 #live-list li {
+  border-top: 1px solid #394157;
+}
+
+.live-row {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
   gap: 0.2rem 1rem;
+  min-height: 2.75rem;
+  box-sizing: border-box;
   padding: 0.55rem 0;
-  border-top: 1px solid #394157;
+}
+
+a.live-row {
+  color: #a7bfff;
+  text-decoration: none;
+}
+
+a.live-row span {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 
 #live-list small {

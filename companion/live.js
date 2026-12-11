@@ -39,6 +39,50 @@ const companionLiveView = (() => {
     if (liveStatus.textContent !== status) liveStatus.textContent = status;
   }
 
+  function watchUrl(value) {
+    if (typeof value !== 'string') return;
+    try {
+      const url = new URL(value);
+      if (
+        (url.protocol === 'https:' || url.protocol === 'http:') &&
+        !url.username &&
+        !url.password
+      ) {
+        return url.href;
+      }
+    } catch {
+      // Older or invalid snapshots can still show the channel name.
+    }
+  }
+
+  function renderChannels(channels) {
+    const rows = channels.map((channel) => {
+      const row = document.createElement('li');
+      const url = watchUrl(channel.watchUrl);
+      const content = document.createElement(url ? 'a' : 'div');
+      const name = document.createElement('span');
+      const detail = document.createElement('small');
+      const service = channel.service.startsWith('youtube-')
+        ? 'YouTube'
+        : (serviceNames[channel.service] ?? '');
+      content.className = 'live-row';
+      if (url) {
+        content.href = url;
+        content.target = '_blank';
+        content.rel = 'noopener noreferrer';
+      }
+      name.textContent = channel.name;
+      detail.textContent = [service, channel.pinned ? 'Pinned' : '']
+        .filter(Boolean)
+        .join(' · ');
+      content.append(name, detail);
+      row.append(content);
+      return row;
+    });
+    list.replaceChildren(...rows);
+    list.hidden = rows.length === 0;
+  }
+
   async function showSnapshot(phone, snapshot) {
     const updatedAt = Date.parse(snapshot.updatedAt);
     if (!Number.isFinite(updatedAt) || (live && updatedAt <= live.updatedAt))
@@ -69,23 +113,10 @@ const companionLiveView = (() => {
     }
 
     if (phone.id !== pairingId || (live && updatedAt <= live.updatedAt)) return;
-    const rows = value.channels.map((channel) => {
-      const row = document.createElement('li');
-      const name = document.createElement('span');
-      const detail = document.createElement('small');
-      const service = channel.service.startsWith('youtube-')
-        ? 'YouTube'
-        : (serviceNames[channel.service] ?? '');
-      name.textContent = channel.name;
-      detail.textContent = [service, channel.pinned ? 'Pinned' : '']
-        .filter(Boolean)
-        .join(' · ');
-      row.append(name, detail);
-      return row;
-    });
+    if (JSON.stringify(value.channels) !== JSON.stringify(live?.channels)) {
+      renderChannels(value.channels);
+    }
     live = { ...value, updatedAt };
-    list.replaceChildren(...rows);
-    list.hidden = rows.length === 0;
     showAge();
     return true;
   }

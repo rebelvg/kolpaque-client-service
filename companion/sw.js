@@ -1,7 +1,7 @@
 /* global companionStorage, decodeBase64Url */
 importScripts('./storage.js');
 
-const cacheName = 'kolpaque-companion-v3';
+const cacheName = 'kolpaque-companion-v4';
 const shell = new Set(
   [
     './',
