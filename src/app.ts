@@ -19,6 +19,7 @@ import {
 } from './socket-server';
 import { youtubeClient } from './clients';
 import { MongoCollections } from './mongo';
+import { companionMiddleware } from './companion';
 
 export interface IUser {
   accessToken: string;
@@ -46,6 +47,7 @@ declare module '@koa/router' {
 
 export const app = new Koa();
 
+app.use(companionMiddleware);
 app.use(bodyParser({ enableTypes: ['json'] }));
 
 export const httpServer = http.createServer(app.callback());

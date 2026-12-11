@@ -5,6 +5,7 @@ import { io } from './socket-server';
 
 import { SERVER } from './config';
 import { connectMongoDriver } from './mongo';
+import { initializeCompanion } from './companion';
 
 process.on('unhandledRejection', (reason, p) => {
   throw reason;
@@ -19,6 +20,7 @@ if (typeof SERVER.PORT === 'string') {
 
 (async () => {
   await connectMongoDriver();
+  await initializeCompanion();
 
   httpServer.listen(SERVER.PORT, () => {
     console.log('http_server_running');

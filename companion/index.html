@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#161923" />
+    <title>Kolpaque Companion</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="./icon-192.png" />
+    <link rel="stylesheet" href="./styles.css" />
+    <script defer src="./storage.js"></script>
+    <script defer src="./app.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="./icon-192.png" width="56" height="56" alt="" />
+        <div>
+          <h1>Kolpaque Companion</h1>
+          <p>Stream alerts from your desktop</p>
+        </div>
+      </header>
+
+      <section aria-labelledby="connection-title">
+        <h2 id="connection-title">Desktop connection</h2>
+        <p id="status" role="status">Checking connection…</p>
+        <p id="install" hidden>
+          Add this app to your Home Screen, then open it there to pair and
+          enable alerts.
+        </p>
+
+        <form id="pairing" hidden>
+          <label for="code">Pairing code</label>
+          <input
+            id="code"
+            type="text"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            required
+          />
+          <button type="submit">Pair desktop</button>
+        </form>
+
+        <button id="enable" type="button" hidden>Enable notifications</button>
+        <p id="message" role="status" hidden></p>
+      </section>
+
+      <section aria-labelledby="alert-title">
+        <h2 id="alert-title">Latest alert</h2>
+        <p id="alert-name">No alerts yet.</p>
+        <time id="alert-time" hidden></time>
+      </section>
+    </main>
+  </body>
+</html>
