@@ -57,6 +57,13 @@ const isId = (value: unknown): value is string =>
 const isSecret = (value: unknown): value is string =>
   typeof value === 'string' && secretPattern.test(value);
 
+function jsonObject(body: unknown): Record<string, unknown> {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return {};
+  }
+  return body as Record<string, unknown>;
+}
+
 function bearer(ctx: Context) {
   return ctx.get('authorization').match(/^Bearer (\S+)$/i)?.[1];
 }
@@ -122,9 +129,9 @@ router.get('/desktop', async (ctx) => {
 router.post('/invites', async (ctx) => {
   const _id = desktopId(ctx);
   rateLimit(ctx, `invite:${_id}`, 10);
-  const { id, token } = ctx.request.body ?? {};
+  const { id, token } = jsonObject(ctx.request.body);
   if (!isId(id) || !isSecret(token)) {
-    ctx.throw(400, 'Invalid pairing invitation.');
+    return ctx.throw(400, 'Invalid pairing invitation.');
   }
 
   const expiresAt = new Date(Date.now() + fiveMinutes);
@@ -138,9 +145,9 @@ router.post('/invites', async (ctx) => {
 });
 
 router.post('/claims', async (ctx) => {
-  const { id, token } = ctx.request.body ?? {};
+  const { id, token } = jsonObject(ctx.request.body);
   if (!isId(id) || !isSecret(token)) {
-    ctx.throw(400, 'Invalid pairing code.');
+    return ctx.throw(400, 'Invalid pairing code.');
   }
 
   const secret = randomBytes(32).toString('base64url');
@@ -225,7 +232,7 @@ router.put('/subscription', async (ctx) => {
 
 router.post('/events', async (ctx) => {
   const _id = desktopId(ctx);
-  const { id, pairingId, iv, ciphertext } = ctx.request.body ?? {};
+  const { id, pairingId, iv, ciphertext } = jsonObject(ctx.request.body);
   if (
     !isId(id) ||
     !isId(pairingId) ||
@@ -234,7 +241,7 @@ router.post('/events', async (ctx) => {
     typeof ciphertext !== 'string' ||
     !/^[A-Za-z0-9_-]{23,3000}$/.test(ciphertext)
   ) {
-    ctx.throw(400, 'Invalid alert.');
+    return ctx.throw(400, 'Invalid alert.');
   }
 
   const pairing = { _id, 'active.id': pairingId };
@@ -286,7 +293,7 @@ router.delete('/desktop', async (ctx) => {
   ctx.status = 204;
 });
 
-const routes = router.routes();
+const routes: Middleware = router.routes();
 const assets = new Map([
   ['', ['index.html', 'html']],
   ['app.js', ['app.js', 'js']],
