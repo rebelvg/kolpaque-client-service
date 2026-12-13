@@ -10,8 +10,8 @@ const video = document.querySelector('#camera');
 const scanned = document.querySelector('#scanned');
 const confirmPairing = document.querySelector('#confirm-pairing');
 const enable = document.querySelector('#enable');
-const alertName = document.querySelector('#alert-name');
-const alertTime = document.querySelector('#alert-time');
+const alertHistory = document.querySelector('#alert-history');
+const alertEmpty = document.querySelector('#alert-empty');
 
 let registration;
 let publicKey;
@@ -24,6 +24,9 @@ let refreshingLive = false;
 let scanSession;
 let scannedCode = takePairingLink();
 let selectedAlertId = location.hash.slice(1);
+let selectedAlertRow;
+let displayedHistory;
+let historyRequest = 0;
 
 function pairingCode(value) {
   const [version, id, token, key, extra] = value.trim().split('.');
@@ -112,6 +115,7 @@ async function savePairing(next) {
   await companionStorage.write('pairing', next);
   pairing = next;
   companionLiveView.setPairing(next.active);
+  void showAlertHistory().catch(() => {});
 }
 
 async function checkPairing() {
@@ -169,21 +173,49 @@ async function checkPairing() {
   readyToSubscribe = Boolean(publicKey);
 }
 
-async function showAlert(requestedId) {
-  const alerts = (await companionStorage.read('alerts')) ?? [];
-  const { active, pending } = (await companionStorage.read('pairing')) ?? {};
-  const accessible = alerts.filter(
-    ({ pairingId }) => pairingId === active?.id || pairingId === pending?.id,
-  );
-  const alert =
-    accessible.find(({ id }) => id === requestedId) ?? accessible[0];
-  alertName.textContent = alert?.name ?? 'No alerts yet.';
-  alertTime.hidden = !alert;
-  if (alert) {
-    const date = new Date(alert.time);
-    alertTime.dateTime = date.toISOString();
-    alertTime.textContent = date.toLocaleString();
+async function showAlertHistory(scrollToSelected = false) {
+  const requestId = ++historyRequest;
+  const alerts = await companionStorage.readRecentAlerts();
+  if (requestId !== historyRequest) return;
+
+  const timeFor = (alert) => alert.receivedAt ?? alert.time;
+  alerts.sort((a, b) => timeFor(b) - timeFor(a));
+  const history = JSON.stringify([
+    selectedAlertId,
+    ...alerts.map(({ id }) => id),
+  ]);
+  if (history !== displayedHistory) {
+    displayedHistory = history;
+    selectedAlertRow = undefined;
+    const rows = alerts.map((alert) => {
+      const row = document.createElement('li');
+      const name = document.createElement('span');
+      const time = document.createElement('time');
+      const date = new Date(timeFor(alert));
+      name.textContent =
+        alert.type === 'test'
+          ? 'Test notification'
+          : alert.name.trim() || 'A stream is live';
+      time.dateTime = date.toISOString();
+      time.textContent = date.toLocaleString([], {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      });
+      if (alert.id === selectedAlertId) {
+        row.setAttribute('aria-current', 'true');
+        selectedAlertRow = row;
+      }
+      row.append(name, time);
+      return row;
+    });
+    alertHistory.replaceChildren(...rows);
+    alertHistory.hidden = rows.length === 0;
+    alertEmpty.hidden = rows.length !== 0;
   }
+
+  if (scrollToSelected) selectedAlertRow?.scrollIntoView({ block: 'nearest' });
 }
 
 async function run(action) {
@@ -449,11 +481,11 @@ async function initialize() {
 
   pairing = (await companionStorage.read('pairing')) ?? {};
   companionLiveView.setPairing(pairing.active);
-  await showAlert(selectedAlertId);
+  await showAlertHistory(Boolean(selectedAlertId));
   navigator.serviceWorker.addEventListener('message', (event) => {
     if (event.data?.type === 'companion-alert') {
-      selectedAlertId = event.data.id;
-      void showAlert(selectedAlertId).catch(() => {});
+      if (event.data.id) selectedAlertId = event.data.id;
+      void showAlertHistory(Boolean(event.data.id)).catch(() => {});
     }
   });
 
@@ -476,7 +508,7 @@ async function refresh() {
   companionLiveView.setPairing(pairing.active);
   await checkPairing();
   if (pairing.active || pairing.pending) scannedCode = undefined;
-  await showAlert(selectedAlertId);
+  await showAlertHistory();
 }
 
 async function refreshLive() {
@@ -509,6 +541,9 @@ async function refreshLive() {
 
 void run(initialize);
 setInterval(() => void refreshLive(), 15_000);
+setInterval(() => {
+  if (!document.hidden) void showAlertHistory().catch(() => {});
+}, 60_000);
 window.addEventListener('focus', () => {
   if (registration?.active && !scanSession) void run(refresh);
 });

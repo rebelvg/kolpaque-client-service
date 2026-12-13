@@ -1,7 +1,7 @@
 /* global companionStorage, decodeBase64Url */
 importScripts('./storage.js');
 
-const cacheName = 'kolpaque-companion-v4';
+const cacheName = 'kolpaque-companion-v6';
 const shell = new Set(
   [
     './',
@@ -95,9 +95,20 @@ async function receiveAlert(data) {
 
   const alert = { ...payload, id: envelope.id, pairingId: envelope.pairingId };
   if (!(await companionStorage.recordAlert(alert))) return;
+  const name = alert.type === 'live' && alert.name.trim();
+  const showName =
+    name &&
+    (await companionStorage
+      .readShowChannelNames(alert.pairingId)
+      .catch(() => false));
+  const body =
+    alert.type === 'test'
+      ? 'Test notification received'
+      : showName
+        ? `${name} is live`
+        : 'A stream is live';
   await self.registration.showNotification('Kolpaque', {
-    body:
-      alert.type === 'test' ? 'Test notification received' : 'A stream is live',
+    body,
     icon: './icon-192.png',
     tag: alert.id,
     data: { id: alert.id },

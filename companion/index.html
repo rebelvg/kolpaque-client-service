@@ -74,20 +74,36 @@
 
       <section id="phone-alerts" aria-labelledby="phone-alerts-title" hidden>
         <h2 id="phone-alerts-title">Phone alerts</h2>
-        <label for="alert-mode">Notify me about</label>
-        <select id="alert-mode">
-          <option value="desktop">Use desktop defaults</option>
-          <option value="all">All channels</option>
-          <option value="pinned">Pinned channels only</option>
-          <option value="off">Turn off live alerts</option>
-        </select>
-        <p id="alert-mode-status" role="status" hidden></p>
+        <div id="alert-filter" hidden>
+          <label for="alert-mode">Notify me about</label>
+          <select id="alert-mode">
+            <option value="desktop">Use desktop defaults</option>
+            <option value="all">All channels</option>
+            <option value="pinned">Pinned channels only</option>
+            <option value="off">Turn off live alerts</option>
+          </select>
+          <p id="alert-mode-status" role="status" hidden></p>
+        </div>
+        <label class="preview-setting">
+          <input
+            id="show-channel-names"
+            type="checkbox"
+            aria-describedby="preview-help"
+            disabled
+          />
+          Show channel names in notifications
+        </label>
+        <p id="preview-help">Names can appear on your lock screen.</p>
+        <p id="preview-status" role="status" hidden></p>
       </section>
 
       <section aria-labelledby="alert-title">
-        <h2 id="alert-title">Latest alert</h2>
-        <p id="alert-name">No alerts yet.</p>
-        <time id="alert-time" hidden></time>
+        <div class="alert-history-heading">
+          <h2 id="alert-title">Alert history</h2>
+          <p>Last 24 hours</p>
+        </div>
+        <p id="alert-empty">No alerts in the last 24 hours.</p>
+        <ol id="alert-history" hidden></ol>
       </section>
     </main>
   </body>

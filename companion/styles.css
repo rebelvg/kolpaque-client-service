@@ -122,6 +122,63 @@ label + select,
   margin-top: 0.45rem;
 }
 
+.preview-setting {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+
+#alert-filter + .preview-setting {
+  margin-top: 0.45rem;
+}
+
+#show-channel-names {
+  width: 1.2rem;
+  height: 1.2rem;
+  min-height: 0;
+  margin: 0;
+  accent-color: #a7bfff;
+}
+
+#preview-help,
+#preview-status {
+  font-size: 0.85rem;
+}
+
+.alert-history-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.alert-history-heading p {
+  font-size: 0.85rem;
+}
+
+#alert-history {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  max-height: 24rem;
+  overflow-y: auto;
+}
+
+#alert-history li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.2rem 1rem;
+  padding: 0.55rem 0.3rem;
+  border-top: 1px solid #394157;
+}
+
+#alert-history li[aria-current='true'] {
+  background: #2d354c;
+}
+
 #live-list {
   list-style: none;
   margin: 0.6rem 0 0;

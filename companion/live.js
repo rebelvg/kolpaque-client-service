@@ -4,6 +4,9 @@ const companionLiveView = (() => {
   const liveStatus = document.querySelector('#live-status');
   const list = document.querySelector('#live-list');
   const settings = document.querySelector('#phone-alerts');
+  const filter = document.querySelector('#alert-filter');
+  const previewInput = document.querySelector('#show-channel-names');
+  const previewStatus = document.querySelector('#preview-status');
   const modeInput = document.querySelector('#alert-mode');
   const modeStatus = document.querySelector('#alert-mode-status');
   const modes = new Set(['desktop', 'all', 'pinned', 'off']);
@@ -121,6 +124,47 @@ const companionLiveView = (() => {
     return true;
   }
 
+  function showPreviewStatus(text) {
+    previewStatus.textContent = text;
+    previewStatus.hidden = !text;
+  }
+
+  async function loadPreview(phoneId) {
+    previewInput.checked = false;
+    previewInput.disabled = true;
+    showPreviewStatus('');
+    if (!phoneId) return;
+
+    try {
+      const enabled = await companionStorage.readShowChannelNames(phoneId);
+      if (pairingId === phoneId) {
+        previewInput.checked = enabled;
+        previewInput.disabled = false;
+      }
+    } catch {
+      if (pairingId === phoneId)
+        showPreviewStatus('Could not load this setting.');
+    }
+  }
+
+  previewInput.addEventListener('change', async () => {
+    const phoneId = pairingId;
+    if (!phoneId) return;
+    const enabled = previewInput.checked;
+    previewInput.disabled = true;
+    showPreviewStatus('');
+    try {
+      await companionStorage.writeShowChannelNames(phoneId, enabled);
+    } catch {
+      if (pairingId === phoneId) {
+        previewInput.checked = !enabled;
+        showPreviewStatus('Could not save this setting.');
+      }
+    } finally {
+      if (pairingId === phoneId) previewInput.disabled = false;
+    }
+  });
+
   function setPairing(phone) {
     if (pairingId === phone?.id) return;
     pairingId = phone?.id;
@@ -128,8 +172,10 @@ const companionLiveView = (() => {
     confirmedMode = 'desktop';
     list.replaceChildren();
     list.hidden = true;
-    settings.hidden = true;
+    settings.hidden = !phone;
+    filter.hidden = true;
     showModeMessage('');
+    void loadPreview(pairingId);
     liveSection.hidden = !phone;
     liveStatus.textContent = 'Waiting for the desktop to send its live list.';
     if (phone) {
@@ -156,7 +202,7 @@ const companionLiveView = (() => {
 
   async function update(phone, state) {
     if (phone.id !== pairingId || !state.paired) return;
-    settings.hidden = !state.liveChannels || !modes.has(state.alertMode);
+    filter.hidden = !state.liveChannels || !modes.has(state.alertMode);
     confirmMode(state.alertMode);
     if (!state.liveChannels) return;
 

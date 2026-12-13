@@ -1,5 +1,6 @@
 /* global indexedDB */
 const companionStorage = (() => {
+  const alertHistoryWindow = 24 * 60 * 60 * 1000;
   let database;
 
   function open() {
@@ -28,39 +29,66 @@ const companionStorage = (() => {
     });
   }
 
-  return {
-    read: (key) =>
-      transaction('readonly', (store, result) => {
-        const request = store.get(key);
-        request.onsuccess = () => result(request.result);
-      }),
-    write: (key, value) =>
-      transaction('readwrite', (store) => {
-        store.put(value, key);
-      }),
-    recordAlert: (alert) =>
-      transaction('readwrite', (store, result) => {
-        const pairing = store.get('pairing');
-        pairing.onsuccess = () => {
-          const { active, pending } = pairing.result ?? {};
-          if (
-            alert.pairingId !== active?.id &&
-            alert.pairingId !== pending?.id
-          ) {
-            return;
-          }
+  const read = (key) =>
+    transaction('readonly', (store, result) => {
+      const request = store.get(key);
+      request.onsuccess = () => result(request.result);
+    });
+  const write = (key, value) =>
+    transaction('readwrite', (store) => {
+      store.put(value, key);
+    });
 
-          const alerts = store.get('alerts');
-          alerts.onsuccess = () => {
-            const recent = alerts.result ?? [];
-            if (recent.some(({ id }) => id === alert.id)) {
-              return;
-            }
-            store.put([alert, ...recent].slice(0, 128), 'alerts');
-            result(true);
-          };
+  function updateAlertHistory(alert) {
+    return transaction('readwrite', (store, result) => {
+      const pairing = store.get('pairing');
+      pairing.onsuccess = () => {
+        const { active, pending } = pairing.result ?? {};
+        const matchesPairing = ({ pairingId }) =>
+          Boolean(pairingId) &&
+          (pairingId === active?.id || pairingId === pending?.id);
+        if (alert && !matchesPairing(alert)) {
+          result(false);
+          return;
+        }
+
+        const alerts = store.get('alerts');
+        alerts.onsuccess = () => {
+          const previous = alerts.result ?? [];
+          const now = Date.now();
+          const recent = previous.filter((entry) => {
+            const time = entry.receivedAt ?? entry.time;
+            return (
+              matchesPairing(entry) &&
+              time >= now - alertHistoryWindow &&
+              time <= now
+            );
+          });
+          const added = Boolean(
+            alert && !recent.some(({ id }) => id === alert.id),
+          );
+          if (added) recent.unshift({ ...alert, receivedAt: now });
+          if (added || previous.length !== recent.length)
+            store.put(recent, 'alerts');
+          result(alert ? added : recent);
         };
-      }),
+      };
+    });
+  }
+
+  return {
+    read,
+    write,
+    readShowChannelNames: async (pairingId) => {
+      const preference = await read('notificationPreview');
+      return !(
+        preference?.pairingId === pairingId && preference?.enabled === false
+      );
+    },
+    writeShowChannelNames: (pairingId, enabled) =>
+      write('notificationPreview', { pairingId, enabled }),
+    recordAlert: (alert) => updateAlertHistory(alert),
+    readRecentAlerts: () => updateAlertHistory(),
   };
 })();
 
