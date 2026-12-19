@@ -214,6 +214,10 @@ a.live-row span {
   color: #bcc3d4;
 }
 
+#live-list time {
+  font: inherit;
+}
+
 :focus-visible {
   outline: 2px solid #c7d7ff;
   outline-offset: 3px;

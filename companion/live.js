@@ -78,6 +78,20 @@ const companionLiveView = (() => {
       detail.textContent = [service, channel.pinned ? 'Pinned' : '']
         .filter(Boolean)
         .join(' · ');
+      if (Number.isFinite(channel.liveSince) && channel.liveSince > 0) {
+        const startedAt = new Date(channel.liveSince);
+        if (!Number.isNaN(startedAt.getTime())) {
+          const time = document.createElement('time');
+          time.dateTime = startedAt.toISOString();
+          time.title = startedAt.toLocaleString();
+          time.textContent = startedAt.toLocaleTimeString([], {
+            hour: 'numeric',
+            minute: '2-digit',
+          });
+          if (detail.textContent) detail.append(' · ');
+          detail.append('Live since ', time);
+        }
+      }
       content.append(name, detail);
       row.append(content);
       return row;
