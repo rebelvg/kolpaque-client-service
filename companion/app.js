@@ -341,6 +341,7 @@ async function checkPairing() {
     state = await request('phone', { credential: phone.credential });
   } catch (error) {
     if (error.status !== 410) {
+      companionLiveView.connectionUnavailable?.(phone);
       statusText.textContent =
         'Could not verify the connection. Try again when online.';
       return;
@@ -711,6 +712,7 @@ async function refresh() {
     try {
       publicKey = decodeBase64Url((await request('config')).publicKey);
     } catch {
+      companionLiveView.connectionUnavailable?.(pairing.active);
       statusText.textContent =
         'The companion relay is unavailable. Try again when online.';
       return;
@@ -730,22 +732,23 @@ async function refreshLive() {
   if (busy || refreshingLive) return;
   refreshingLive = true;
   const generation = actionGeneration;
+  let state;
   try {
-    const state = await request('phone', { credential: phone.credential });
+    state = await request('phone', { credential: phone.credential });
     if (generation === actionGeneration && pairing.active?.id === phone.id) {
       await companionLiveView.update(phone, state);
       await updateChannelRequests(phone, state);
     }
   } catch (error) {
-    if (
-      error.status === 410 &&
-      generation === actionGeneration &&
-      pairing.active?.id === phone.id
-    ) {
-      await run(async () => {
-        await savePairing({});
-        await checkPairing();
-      });
+    if (generation === actionGeneration && pairing.active?.id === phone.id) {
+      if (error.status === 410) {
+        await run(async () => {
+          await savePairing({});
+          await checkPairing();
+        });
+      } else if (!state) {
+        companionLiveView.connectionUnavailable?.(phone);
+      }
     }
   } finally {
     refreshingLive = false;
@@ -762,4 +765,7 @@ window.addEventListener('focus', () => {
 });
 window.addEventListener('online', () => {
   if (registration?.active) void run(refresh);
+});
+window.addEventListener('offline', () => {
+  companionLiveView.connectionUnavailable?.(pairing.active);
 });

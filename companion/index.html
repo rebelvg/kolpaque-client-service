@@ -24,7 +24,10 @@
       </header>
 
       <section aria-labelledby="connection-title">
-        <h2 id="connection-title">Desktop connection</h2>
+        <div class="connection-heading">
+          <h2 id="connection-title">Desktop connection</h2>
+          <span id="desktop-presence" role="status" hidden></span>
+        </div>
         <p id="status" role="status">Checking connection…</p>
         <p id="install" hidden>
           Add this app to your Home Screen. Open it there and tap Scan pairing
@@ -79,7 +82,7 @@
           <input
             id="channel-url"
             type="url"
-            placeholder="https://www.twitch.tv/channel"
+            placeholder="https://stream.klpq.io/channel"
             autocomplete="off"
             autocapitalize="off"
             spellcheck="false"

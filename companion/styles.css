@@ -158,6 +158,39 @@ label + select,
   font-size: 0.85rem;
 }
 
+.connection-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+#desktop-presence {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: #bcc3d4;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+#desktop-presence::before {
+  content: '';
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+#desktop-presence[data-state='online'] {
+  color: #8cdda9;
+}
+
+#desktop-presence[data-state='offline'] {
+  color: #ff9a9a;
+}
+
 #alert-history {
   list-style: none;
   padding: 0;

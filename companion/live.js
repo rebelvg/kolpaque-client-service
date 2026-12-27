@@ -2,6 +2,7 @@
 const companionLiveView = (() => {
   const liveSection = document.querySelector('#live-channels');
   const liveStatus = document.querySelector('#live-status');
+  const presence = document.querySelector('#desktop-presence');
   const list = document.querySelector('#live-list');
   const settings = document.querySelector('#phone-alerts');
   const filter = document.querySelector('#alert-filter');
@@ -20,9 +21,45 @@ const companionLiveView = (() => {
 
   let pairingId;
   let live;
+  let lastHeartbeatAt;
+  let lastCheckedAt;
+  let relayState = 'checking';
   let confirmedMode = 'desktop';
+  const offlineAfter = 120_000;
+
+  function showPresence() {
+    if (!presence) return;
+    presence.hidden = !pairingId;
+    if (!pairingId) return;
+
+    let state = relayState;
+    if (relayState === 'reachable') {
+      const now = Date.now();
+      if (now - lastCheckedAt > 45_000) state = 'checking';
+      else if (!Number.isFinite(lastHeartbeatAt)) state = 'waiting';
+      else state = now - lastHeartbeatAt >= offlineAfter ? 'offline' : 'online';
+    }
+    const text = {
+      checking: 'Checking…',
+      waiting: 'Waiting for desktop',
+      unknown: 'Connection unknown',
+      online: 'Online',
+      offline: 'Offline',
+    }[state];
+    if (presence.dataset.state !== state) {
+      presence.dataset.state = state;
+      presence.textContent = text;
+    }
+  }
+
+  function connectionUnavailable(phone) {
+    if (!phone || phone.id !== pairingId) return;
+    relayState = 'unknown';
+    showPresence();
+  }
 
   function showAge() {
+    showPresence();
     if (!live) return;
     const time = new Date(live.updatedAt).toLocaleTimeString([], {
       hour: 'numeric',
@@ -35,7 +72,7 @@ const companionLiveView = (() => {
           ? `${live.count} live`
           : `Showing ${live.channels.length} of ${live.count} live`;
     const age =
-      Date.now() - live.updatedAt > 90_000
+      Date.now() - live.updatedAt >= offlineAfter
         ? `May be stale. Updated ${time}.`
         : `Updated ${time}.`;
     const status = `${text} ${age}`;
@@ -183,6 +220,10 @@ const companionLiveView = (() => {
     if (pairingId === phone?.id) return;
     pairingId = phone?.id;
     live = undefined;
+    lastHeartbeatAt = undefined;
+    lastCheckedAt = undefined;
+    relayState = 'checking';
+    showPresence();
     confirmedMode = 'desktop';
     list.replaceChildren();
     list.hidden = true;
@@ -216,6 +257,10 @@ const companionLiveView = (() => {
 
   async function update(phone, state) {
     if (phone.id !== pairingId || !state.paired) return;
+    lastHeartbeatAt = Date.parse(state.liveChannels?.updatedAt);
+    lastCheckedAt = Date.now();
+    relayState = 'reachable';
+    showPresence();
     filter.hidden = !state.liveChannels || !modes.has(state.alertMode);
     confirmMode(state.alertMode);
     if (!state.liveChannels) return;
@@ -240,6 +285,7 @@ const companionLiveView = (() => {
   return {
     setPairing,
     showAge,
+    connectionUnavailable,
     update,
     confirmMode,
     showModeMessage,
