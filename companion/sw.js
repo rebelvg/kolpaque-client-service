@@ -65,12 +65,18 @@ async function receiveAlert(data) {
   let payload;
   try {
     envelope = data.json();
-    if (envelope.v !== 1) return;
+    if (envelope.v !== 1) {
+      console.warn('companion_push_unsupported_version', envelope.id);
+      return;
+    }
     const { active, pending } = (await companionStorage.read('pairing')) ?? {};
     const pairing = [active, pending].find(
       (item) => item?.id === envelope.pairingId,
     );
-    if (!pairing) return;
+    if (!pairing) {
+      console.warn('companion_push_pairing_not_found', envelope.id);
+      return;
+    }
     const plaintext = await crypto.subtle.decrypt(
       {
         name: 'AES-GCM',
@@ -87,14 +93,26 @@ async function receiveAlert(data) {
       !['live', 'test'].includes(payload.type) ||
       typeof payload.name !== 'string' ||
       !Number.isFinite(payload.time)
-    )
+    ) {
+      console.warn('companion_push_invalid_payload', envelope.id);
       return;
-  } catch {
+    }
+  } catch (error) {
+    console.warn('companion_push_decode_failed', envelope?.id, error.name);
     return;
   }
 
   const alert = { ...payload, id: envelope.id, pairingId: envelope.pairingId };
-  if (!(await companionStorage.recordAlert(alert))) return;
+  try {
+    if (!(await companionStorage.recordAlert(alert))) {
+      console.info('companion_push_already_recorded_or_unpaired', alert.id);
+      return;
+    }
+    console.info('companion_push_recorded', alert.id);
+  } catch (error) {
+    console.warn('companion_push_history_failed', alert.id, error.name);
+    throw error;
+  }
   const name = alert.type === 'live' && alert.name.trim();
   const showName =
     name &&
@@ -107,12 +125,18 @@ async function receiveAlert(data) {
       : showName
         ? `${name} is live`
         : 'A stream is live';
-  await self.registration.showNotification('Kolpaque', {
-    body,
-    icon: './icon-192.png',
-    tag: alert.id,
-    data: { id: alert.id },
-  });
+  try {
+    await self.registration.showNotification('Kolpaque', {
+      body,
+      icon: './icon-192.png',
+      tag: alert.id,
+      data: { id: alert.id },
+    });
+    console.info('companion_push_notification_shown', alert.id);
+  } catch (error) {
+    console.warn('companion_push_notification_failed', alert.id, error.name);
+    throw error;
+  }
 
   for (const client of await self.clients.matchAll({ type: 'window' })) {
     client.postMessage({ type: 'companion-alert' });

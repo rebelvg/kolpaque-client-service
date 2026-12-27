@@ -22,6 +22,8 @@ const parseLiveJson = bodyParser({ enableTypes: ['json'], jsonLimit: '640kb' });
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const secretPattern = /^[A-Za-z0-9_-]{43}$/;
 const fiveMinutes = 5 * 60 * 1000;
+// Cover the desktop's 15-minute retry window, including delayed requests.
+const sentEventLifetime = 30 * 60 * 1000;
 
 interface PendingPairing {
   id: string;
@@ -43,6 +45,8 @@ interface ActivePairing {
   browserHash: string;
   subscription?: PushSubscription;
   sentIds: string[];
+  sentEvents?: { id: string; expiresAt: Date }[];
+  inFlight?: { id: string; token: string; expiresAt: Date }[];
   alertMode?: AlertMode;
   liveChannels?: LiveSnapshot;
 }
@@ -55,7 +59,15 @@ interface Desktop {
 
 const desktops = () =>
   MongoCollections.getCollection<Desktop>('companionDesktops');
-const desktopStatusProjection = { 'active.liveChannels': 0 };
+const deliveryMetadataProjection = {
+  'active.sentIds': 0,
+  'active.sentEvents': 0,
+  'active.inFlight': 0,
+};
+const desktopStatusProjection = {
+  ...deliveryMetadataProjection,
+  'active.liveChannels': 0,
+};
 
 export async function initializeCompanion() {
   if (!vapidDetails()) {
@@ -194,10 +206,10 @@ router.post('/claims', async (ctx) => {
 
 router.get('/phone', async (ctx) => {
   const { id, browserHash } = browserIdentity(ctx);
-  const active = await desktops().findOne({
-    'active.id': id,
-    'active.browserHash': browserHash,
-  });
+  const active = await desktops().findOne(
+    { 'active.id': id, 'active.browserHash': browserHash },
+    { projection: deliveryMetadataProjection },
+  );
   if (active) {
     ctx.body = {
       paired: true,
@@ -208,11 +220,14 @@ router.get('/phone', async (ctx) => {
     return;
   }
 
-  const pending = await desktops().findOne({
-    'pending.id': id,
-    'pending.browserHash': browserHash,
-    'pending.expiresAt': { $gt: new Date() },
-  });
+  const pending = await desktops().findOne(
+    {
+      'pending.id': id,
+      'pending.browserHash': browserHash,
+      'pending.expiresAt': { $gt: new Date() },
+    },
+    { projection: desktopStatusProjection },
+  );
   if (!pending) {
     ctx.throw(410, 'This pairing is no longer available.');
   }
@@ -319,62 +334,133 @@ router.post('/events', async (ctx) => {
   }
 
   const pairing = { _id, 'active.id': pairingId };
+  const now = new Date();
+  const token = randomBytes(16).toString('hex');
   const filter = {
     ...pairing,
     'active.subscription': { $exists: true },
     'active.sentIds': { $ne: id },
+    'active.sentEvents.id': { $ne: id },
+    'active.inFlight.id': { $ne: id },
   };
   rateLimit(ctx, `publish:${_id}`, 120);
 
+  // Recover abandoned reservations and prune expired deduplication records.
+  await desktops().updateOne(pairing, {
+    $pull: {
+      'active.inFlight': { expiresAt: { $lte: now } },
+      'active.sentEvents': { expiresAt: { $lte: now } },
+    },
+  });
   const reserved = await desktops().findOneAndUpdate(
     filter,
-    { $push: { 'active.sentIds': { $each: [id], $slice: -128 } } },
+    {
+      $push: {
+        'active.inFlight': {
+          id,
+          token,
+          expiresAt: new Date(now.getTime() + 30_000),
+        },
+      },
+    },
     { returnDocument: 'after', projection: { 'active.subscription': 1 } },
   );
   if (!reserved) {
-    if (await desktops().findOne({ ...pairing, 'active.sentIds': id })) {
+    const current = await desktops().findOne(pairing, {
+      projection: {
+        'active.sentIds': 1,
+        'active.sentEvents': 1,
+        'active.subscription': 1,
+      },
+    });
+    if (
+      current?.active.sentIds?.includes(id) ||
+      current?.active.sentEvents?.some((event) => event.id === id)
+    ) {
+      console.info('companion_push_duplicate', id);
       ctx.status = 204;
       return;
     }
+    // The competing request could have failed and released its reservation
+    // since our reservation attempt. Both cases should be retried.
+    if (current?.active.subscription) {
+      console.info('companion_push_in_flight', id);
+      ctx.set('Retry-After', '5');
+      ctx.throw(503, 'The alert is still being forwarded. Try again shortly.');
+    }
+    console.warn('companion_push_no_subscription', id);
     ctx.throw(409, 'Enable notifications on the paired phone first.');
   }
 
   const subscription = reserved.active.subscription;
-  const result = await forwardPush(
-    subscription,
-    JSON.stringify({ v: 1, id, pairingId, iv, ciphertext }),
-    vapidDetails(),
-  );
-  if (
-    result.status === 404 ||
-    result.status === 410 ||
-    result.reason === 'VapidPkHashMismatch'
-  ) {
+  const reservation = { ...pairing, 'active.inFlight.token': token };
+  let accepted = false;
+  console.info('companion_push_forwarding', id);
+  try {
+    const result = await forwardPush(
+      subscription,
+      JSON.stringify({ v: 1, id, pairingId, iv, ciphertext }),
+      vapidDetails(),
+    );
+    if (
+      result.status === 404 ||
+      result.status === 410 ||
+      result.reason === 'VapidPkHashMismatch'
+    ) {
+      console.warn(
+        'companion_push_subscription_expired',
+        id,
+        result.status,
+        result.reason,
+      );
+      await desktops().updateOne(
+        {
+          ...pairing,
+          'active.subscription.endpoint': subscription.endpoint,
+          'active.subscription.keys.auth': subscription.keys.auth,
+        },
+        { $unset: { 'active.subscription': '' } },
+      );
+      ctx.throw(410, 'The phone needs to re-enable notifications.');
+    }
+    if (
+      result.status === undefined ||
+      result.status < 200 ||
+      result.status >= 300
+    ) {
+      console.warn(
+        'companion_push_failed',
+        id,
+        result.status ?? 'no_http_response',
+        result.reason ?? 'unknown',
+      );
+      ctx.status = 502;
+      ctx.body = { error: pushErrorMessage(result) };
+      return;
+    }
+    console.info('companion_push_accepted', id, result.status);
     await desktops().updateOne(
+      reservation,
       {
-        ...pairing,
-        'active.subscription.endpoint': subscription.endpoint,
-        'active.subscription.keys.auth': subscription.keys.auth,
+        $push: {
+          'active.sentIds': { $each: [id], $slice: -128 },
+          'active.sentEvents': {
+            id,
+            expiresAt: new Date(Date.now() + sentEventLifetime),
+          },
+        },
+        $pull: { 'active.inFlight': { token } },
       },
-      { $unset: { 'active.subscription': '' } },
     );
-    ctx.throw(410, 'The phone needs to re-enable notifications.');
+    accepted = true;
+    ctx.status = 204;
+  } finally {
+    if (!accepted) {
+      await desktops().updateOne(reservation, {
+        $pull: { 'active.inFlight': { token } },
+      });
+    }
   }
-  if (
-    result.status === undefined ||
-    result.status < 200 ||
-    result.status >= 300
-  ) {
-    console.warn(
-      'companion_push_failed',
-      result.status ?? 'no_http_response',
-      result.reason ?? 'unknown',
-    );
-    ctx.status = 502;
-    ctx.body = { error: pushErrorMessage(result) };
-    return;
-  }
-  ctx.status = 204;
 });
 
 router.delete('/desktop', async (ctx) => {
