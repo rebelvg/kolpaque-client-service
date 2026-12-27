@@ -72,6 +72,31 @@
         <ul id="live-list" hidden></ul>
       </section>
 
+      <section id="add-channel" aria-labelledby="add-channel-title" hidden>
+        <h2 id="add-channel-title">Add channel</h2>
+        <form id="add-channel-form">
+          <label for="channel-url">Channel URL</label>
+          <input
+            id="channel-url"
+            type="url"
+            placeholder="https://www.twitch.tv/channel"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            maxlength="2048"
+            required
+            disabled
+          />
+          <button type="submit" disabled>Add to desktop</button>
+        </form>
+        <p id="channel-request-status" role="status" hidden></p>
+        <ul
+          id="channel-requests"
+          aria-label="Recent channel requests"
+          hidden
+        ></ul>
+      </section>
+
       <section id="phone-alerts" aria-labelledby="phone-alerts-title" hidden>
         <h2 id="phone-alerts-title">Phone alerts</h2>
         <div id="alert-filter" hidden>

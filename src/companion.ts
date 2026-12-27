@@ -40,6 +40,19 @@ interface LiveSnapshot {
   updatedAt: Date;
 }
 
+interface ChannelRequest {
+  id: string;
+  iv: string;
+  ciphertext: string;
+  createdAt: Date;
+}
+
+type ChannelRequestOutcome = 'added' | 'already_present' | 'invalid';
+
+interface ChannelRequestResult extends ChannelRequest {
+  outcome: ChannelRequestOutcome;
+}
+
 interface ActivePairing {
   id: string;
   browserHash: string;
@@ -49,6 +62,9 @@ interface ActivePairing {
   inFlight?: { id: string; token: string; expiresAt: Date }[];
   alertMode?: AlertMode;
   liveChannels?: LiveSnapshot;
+  channelRequestKey?: { iv: string; ciphertext: string };
+  channelRequests?: ChannelRequest[];
+  channelRequestResults?: ChannelRequestResult[];
 }
 
 interface Desktop {
@@ -67,6 +83,9 @@ const deliveryMetadataProjection = {
 const desktopStatusProjection = {
   ...deliveryMetadataProjection,
   'active.liveChannels': 0,
+  'active.channelRequestKey': 0,
+  'active.channelRequests': 0,
+  'active.channelRequestResults': 0,
 };
 
 export async function initializeCompanion() {
@@ -216,6 +235,11 @@ router.get('/phone', async (ctx) => {
       subscribed: Boolean(active.active.subscription),
       alertMode: active.active.alertMode ?? 'desktop',
       liveChannels: active.active.liveChannels ?? null,
+      channelRequestKey: active.active.channelRequestKey ?? null,
+      channelRequests: [
+        ...(active.active.channelRequests ?? []),
+        ...(active.active.channelRequestResults ?? []),
+      ],
     };
     return;
   }
@@ -258,7 +282,9 @@ router.put('/alerts', async (ctx) => {
 
 router.put('/live', async (ctx) => {
   const _id = desktopId(ctx);
-  const { pairingId, iv, ciphertext } = jsonObject(ctx.request.body);
+  const { pairingId, iv, ciphertext, channelRequestKey } = jsonObject(
+    ctx.request.body,
+  );
   if (
     !isId(pairingId) ||
     typeof iv !== 'string' ||
@@ -269,16 +295,146 @@ router.put('/live', async (ctx) => {
     return ctx.throw(400, 'Invalid live-channel snapshot.');
   }
 
+  const requestKey = jsonObject(channelRequestKey);
+  if (
+    channelRequestKey !== undefined &&
+    (typeof requestKey.iv !== 'string' ||
+      !/^[A-Za-z0-9_-]{16}$/.test(requestKey.iv) ||
+      typeof requestKey.ciphertext !== 'string' ||
+      !/^[A-Za-z0-9_-]{79}$/.test(requestKey.ciphertext))
+  ) {
+    return ctx.throw(400, 'Invalid channel request key.');
+  }
+
   const result = await desktops().updateOne(
     { _id, 'active.id': pairingId },
     {
       $set: {
         'active.liveChannels': { iv, ciphertext, updatedAt: new Date() },
+        ...(channelRequestKey === undefined
+          ? {}
+          : {
+              'active.channelRequestKey': {
+                iv: requestKey.iv,
+                ciphertext: requestKey.ciphertext,
+              },
+            }),
       },
     },
   );
   if (!result.matchedCount) {
     ctx.throw(409, 'The phone pairing changed.');
+  }
+  ctx.status = 204;
+});
+
+router.post('/channel-requests', async (ctx) => {
+  const { id: pairingId, browserHash } = browserIdentity(ctx);
+  const { id, iv, ciphertext } = jsonObject(ctx.request.body);
+  if (
+    !isId(id) ||
+    typeof iv !== 'string' ||
+    !/^[A-Za-z0-9_-]{16}$/.test(iv) ||
+    typeof ciphertext !== 'string' ||
+    !/^[A-Za-z0-9_-]{23,2752}$/.test(ciphertext)
+  ) {
+    return ctx.throw(400, 'Invalid channel request.');
+  }
+
+  rateLimit(ctx, `channel-add:${pairingId}`, 30);
+  const pairing = { 'active.id': pairingId, 'active.browserHash': browserHash };
+  const result = await desktops().updateOne(
+    {
+      ...pairing,
+      'active.channelRequestKey': { $exists: true },
+      'active.channelRequests.id': { $ne: id },
+      'active.channelRequestResults.id': { $ne: id },
+      'active.channelRequests.49': { $exists: false },
+    },
+    {
+      $push: {
+        'active.channelRequests': { id, iv, ciphertext, createdAt: new Date() },
+      },
+    },
+  );
+  if (!result.matchedCount) {
+    const current = await desktops().findOne(pairing, {
+      projection: {
+        'active.channelRequestKey': 1,
+        'active.channelRequests': 1,
+        'active.channelRequestResults': 1,
+      },
+    });
+    if (!current) {
+      return ctx.throw(410, 'This pairing is no longer available.');
+    }
+    if (
+      current.active.channelRequests?.some((request) => request.id === id) ||
+      current.active.channelRequestResults?.some((request) => request.id === id)
+    ) {
+      ctx.status = 204;
+      return;
+    }
+    if (!current.active.channelRequestKey) {
+      return ctx.throw(
+        409,
+        'Wait for the desktop to connect before adding channels.',
+      );
+    }
+    return ctx.throw(
+      409,
+      'Too many queued channel requests. Wait for the desktop to process them.',
+    );
+  }
+  ctx.status = 204;
+});
+
+router.get('/desktop/channel-requests', async (ctx) => {
+  const record = await desktops().findOne(
+    { _id: desktopId(ctx) },
+    { projection: { 'active.id': 1, 'active.channelRequests': 1 } },
+  );
+  ctx.body = {
+    pairingId: record?.active?.id ?? null,
+    requests: record?.active?.channelRequests ?? [],
+  };
+});
+
+router.put('/desktop/channel-requests/:id', async (ctx) => {
+  const _id = desktopId(ctx);
+  const id = ctx.params.id;
+  const { pairingId, outcome } = jsonObject(ctx.request.body);
+  if (
+    !isId(id) ||
+    !isId(pairingId) ||
+    (outcome !== 'added' &&
+      outcome !== 'already_present' &&
+      outcome !== 'invalid')
+  ) {
+    return ctx.throw(400, 'Invalid channel request result.');
+  }
+
+  const pairing = { _id, 'active.id': pairingId };
+  const record = await desktops().findOne(pairing, {
+    projection: { 'active.channelRequests': 1 },
+  });
+  if (!record) {
+    return ctx.throw(409, 'The phone pairing changed.');
+  }
+  const request = record.active.channelRequests?.find((item) => item.id === id);
+  if (request) {
+    await desktops().updateOne(
+      { ...pairing, 'active.channelRequests.id': id },
+      {
+        $pull: { 'active.channelRequests': { id } },
+        $push: {
+          'active.channelRequestResults': {
+            $each: [{ ...request, outcome }],
+            $slice: -50,
+          },
+        },
+      },
+    );
   }
   ctx.status = 204;
 });

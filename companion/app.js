@@ -12,6 +12,11 @@ const confirmPairing = document.querySelector('#confirm-pairing');
 const enable = document.querySelector('#enable');
 const alertHistory = document.querySelector('#alert-history');
 const alertEmpty = document.querySelector('#alert-empty');
+const addChannelSection = document.querySelector('#add-channel');
+const addChannelForm = document.querySelector('#add-channel-form');
+const channelUrl = document.querySelector('#channel-url');
+const channelRequestStatus = document.querySelector('#channel-request-status');
+const channelRequests = document.querySelector('#channel-requests');
 
 let registration;
 let publicKey;
@@ -27,6 +32,11 @@ let selectedAlertId = location.hash.slice(1);
 let selectedAlertRow;
 let displayedHistory;
 let historyRequest = 0;
+let channelRequestPairingId;
+let channelRequestKey;
+let channelRequestGeneration = 0;
+let pendingChannelSubmission;
+let displayedChannelRequests;
 
 function pairingCode(value) {
   const [version, id, token, key, extra] = value.trim().split('.');
@@ -109,7 +119,206 @@ function showControls() {
   enable.hidden = !readyToSubscribe;
   enable.disabled = busy;
   companionLiveView.setBusy(busy);
+  showChannelControls();
 }
+
+function showChannelStatus(text) {
+  channelRequestStatus.textContent = text;
+  channelRequestStatus.hidden = !text;
+}
+
+function showChannelControls() {
+  if (!addChannelSection) return;
+  const phoneId = pairing.active?.id;
+  if (phoneId !== channelRequestPairingId) {
+    channelRequestPairingId = phoneId;
+    channelRequestKey = undefined;
+    pendingChannelSubmission = undefined;
+    displayedChannelRequests = undefined;
+    channelRequestGeneration++;
+    channelUrl.value = '';
+    channelRequests.replaceChildren();
+    channelRequests.hidden = true;
+    showChannelStatus(phoneId ? 'Waiting for the desktop to connect.' : '');
+  }
+  addChannelSection.hidden = !phoneId;
+  channelUrl.disabled = busy || !channelRequestKey;
+  addChannelForm.querySelector('button').disabled = channelUrl.disabled;
+}
+
+function encodeBase64Url(bytes) {
+  return btoa(String.fromCharCode(...new Uint8Array(bytes)))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+async function updateChannelRequests(phone, state) {
+  if (!addChannelSection || phone.id !== pairing.active?.id || !state.paired)
+    return;
+  showChannelControls();
+  const generation = ++channelRequestGeneration;
+  const capsule = state.channelRequestKey;
+  if (!capsule) {
+    channelRequestKey = undefined;
+    displayedChannelRequests = undefined;
+    channelRequests.replaceChildren();
+    channelRequests.hidden = true;
+    showChannelStatus('Waiting for the desktop to connect.');
+    showChannelControls();
+    return;
+  }
+
+  if (!channelRequestKey) {
+    try {
+      const plaintext = await crypto.subtle.decrypt(
+        {
+          name: 'AES-GCM',
+          iv: decodeBase64Url(capsule.iv),
+          additionalData: new TextEncoder().encode(`1:channel-key:${phone.id}`),
+        },
+        phone.key,
+        decodeBase64Url(capsule.ciphertext),
+      );
+      const key = await crypto.subtle.importKey(
+        'raw',
+        decodeBase64Url(new TextDecoder().decode(plaintext)),
+        'AES-GCM',
+        false,
+        ['encrypt', 'decrypt'],
+      );
+      if (
+        generation !== channelRequestGeneration ||
+        phone.id !== pairing.active?.id
+      )
+        return;
+      channelRequestKey = key;
+      showChannelStatus('');
+      showChannelControls();
+    } catch {
+      if (generation === channelRequestGeneration) {
+        showChannelStatus('Could not read the desktop’s channel request key.');
+      }
+      return;
+    }
+  }
+
+  const key = channelRequestKey;
+  const requests = Array.isArray(state.channelRequests)
+    ? state.channelRequests
+    : [];
+  requests.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  const signature = JSON.stringify(
+    requests.map(({ id, outcome }) => [id, outcome]),
+  );
+  if (signature === displayedChannelRequests) return;
+  const rows = await Promise.all(
+    requests.map(async (entry) => {
+      const row = document.createElement('li');
+      const name = document.createElement('span');
+      const detail = document.createElement('small');
+      try {
+        const plaintext = await crypto.subtle.decrypt(
+          {
+            name: 'AES-GCM',
+            iv: decodeBase64Url(entry.iv),
+            additionalData: new TextEncoder().encode(
+              `1:channel-request:${phone.id}:${entry.id}`,
+            ),
+          },
+          key,
+          decodeBase64Url(entry.ciphertext),
+        );
+        name.textContent = new TextDecoder().decode(plaintext);
+      } catch {
+        name.textContent = 'Channel request';
+      }
+      detail.textContent =
+        {
+          added: 'Added to desktop',
+          already_present: 'Already in your channel list',
+          invalid: 'Rejected by desktop',
+        }[entry.outcome] ?? 'Waiting for desktop';
+      row.append(name, detail);
+      return row;
+    }),
+  );
+  if (
+    generation !== channelRequestGeneration ||
+    phone.id !== pairing.active?.id
+  )
+    return;
+  displayedChannelRequests = signature;
+  channelRequests.replaceChildren(...rows);
+  channelRequests.hidden = rows.length === 0;
+}
+
+addChannelForm?.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const phone = pairing.active;
+  const key = channelRequestKey;
+  if (busy || !phone || !key) return;
+
+  let url;
+  try {
+    url = new URL(channelUrl.value.trim());
+    if (
+      !url.hostname ||
+      !['http:', 'https:', 'rtmp:', 'rtmps:'].includes(url.protocol) ||
+      url.href.length > 2048
+    ) {
+      throw new Error('Invalid URL');
+    }
+  } catch {
+    showChannelStatus('Enter a valid HTTP, HTTPS or RTMP channel URL.');
+    return;
+  }
+
+  void run(async () => {
+    showChannelStatus('Sending channel request…');
+    try {
+      if (pendingChannelSubmission?.url !== url.href) {
+        const id = crypto.randomUUID();
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const ciphertext = await crypto.subtle.encrypt(
+          {
+            name: 'AES-GCM',
+            iv,
+            additionalData: new TextEncoder().encode(
+              `1:channel-request:${phone.id}:${id}`,
+            ),
+          },
+          key,
+          new TextEncoder().encode(url.href),
+        );
+        pendingChannelSubmission = {
+          url: url.href,
+          body: {
+            id,
+            iv: encodeBase64Url(iv),
+            ciphertext: encodeBase64Url(ciphertext),
+          },
+        };
+      }
+      await request('channel-requests', {
+        method: 'POST',
+        credential: phone.credential,
+        body: pendingChannelSubmission.body,
+      });
+      pendingChannelSubmission = undefined;
+      channelUrl.value = '';
+      showChannelStatus(
+        'Request sent. The desktop will add the channel when connected.',
+      );
+    } catch (error) {
+      showChannelStatus(
+        error.status
+          ? error.message
+          : 'Could not confirm the request. Try again when online.',
+      );
+    }
+  });
+});
 
 async function savePairing(next) {
   await companionStorage.write('pairing', next);
@@ -144,7 +353,10 @@ async function checkPairing() {
   if (state.paired && pairing.pending) {
     await savePairing({ active: phone });
   }
-  if (state.paired) await companionLiveView.update(phone, state);
+  if (state.paired) {
+    await companionLiveView.update(phone, state);
+    await updateChannelRequests(phone, state);
+  }
 
   if (Notification.permission === 'denied') {
     statusText.textContent =
@@ -522,6 +734,7 @@ async function refreshLive() {
     const state = await request('phone', { credential: phone.credential });
     if (generation === actionGeneration && pairing.active?.id === phone.id) {
       await companionLiveView.update(phone, state);
+      await updateChannelRequests(phone, state);
     }
   } catch (error) {
     if (
