@@ -475,6 +475,46 @@ router.put('/subscription', async (ctx) => {
   ctx.status = 204;
 });
 
+const deliveryOutcomes = new Set([
+  'shown',
+  'notification_failed',
+  'history_failed',
+  'duplicate_or_unpaired',
+  'decode_failed',
+  'invalid_payload',
+]);
+
+router.post('/receipts', async (ctx) => {
+  const { id: pairingId, browserHash } = browserIdentity(ctx);
+  const { id, outcome } = jsonObject(ctx.request.body);
+  if (
+    !isId(id) ||
+    typeof outcome !== 'string' ||
+    !deliveryOutcomes.has(outcome)
+  ) {
+    return ctx.throw(400, 'Invalid delivery receipt.');
+  }
+  rateLimit(ctx, `receipt:${pairingId}`, 240);
+
+  // The phone may respond before the provider's HTTP response reaches us.
+  const event = await desktops().findOne(
+    {
+      'active.id': pairingId,
+      'active.browserHash': browserHash,
+      $or: [
+        { 'active.inFlight.id': id },
+        { 'active.sentEvents.id': id },
+        { 'active.sentIds': id },
+      ],
+    },
+    { projection: { _id: 1 } },
+  );
+  if (!event) return ctx.throw(404, 'Unknown alert.');
+
+  console.info('companion_push_receipt', id, outcome);
+  ctx.status = 204;
+});
+
 router.post('/events', async (ctx) => {
   const _id = desktopId(ctx);
   const { id, pairingId, iv, ciphertext } = jsonObject(ctx.request.body);

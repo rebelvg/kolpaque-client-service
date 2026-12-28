@@ -60,7 +60,28 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
+// Send only the event ID and outcome. Receipt failures must not block display.
+async function acknowledge(pairing, id, outcome) {
+  try {
+    const response = await fetch('./api/v1/receipts', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${pairing.credential}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ id, outcome }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) {
+      console.warn('companion_push_receipt_failed', id, response.status);
+    }
+  } catch (error) {
+    console.warn('companion_push_receipt_failed', id, error.name);
+  }
+}
+
 async function receiveAlert(data) {
+  let pairing;
   let envelope;
   let payload;
   try {
@@ -70,9 +91,7 @@ async function receiveAlert(data) {
       return;
     }
     const { active, pending } = (await companionStorage.read('pairing')) ?? {};
-    const pairing = [active, pending].find(
-      (item) => item?.id === envelope.pairingId,
-    );
+    pairing = [active, pending].find((item) => item?.id === envelope.pairingId);
     if (!pairing) {
       console.warn('companion_push_pairing_not_found', envelope.id);
       return;
@@ -95,10 +114,11 @@ async function receiveAlert(data) {
       !Number.isFinite(payload.time)
     ) {
       console.warn('companion_push_invalid_payload', envelope.id);
-      return;
+      return acknowledge(pairing, envelope.id, 'invalid_payload');
     }
   } catch (error) {
     console.warn('companion_push_decode_failed', envelope?.id, error.name);
+    if (pairing) return acknowledge(pairing, envelope.id, 'decode_failed');
     return;
   }
 
@@ -106,11 +126,12 @@ async function receiveAlert(data) {
   try {
     if (!(await companionStorage.recordAlert(alert))) {
       console.info('companion_push_already_recorded_or_unpaired', alert.id);
-      return;
+      return acknowledge(pairing, alert.id, 'duplicate_or_unpaired');
     }
     console.info('companion_push_recorded', alert.id);
   } catch (error) {
     console.warn('companion_push_history_failed', alert.id, error.name);
+    await acknowledge(pairing, alert.id, 'history_failed');
     throw error;
   }
   const name = alert.type === 'live' && alert.name.trim();
@@ -135,9 +156,14 @@ async function receiveAlert(data) {
     console.info('companion_push_notification_shown', alert.id);
   } catch (error) {
     console.warn('companion_push_notification_failed', alert.id, error.name);
+    await acknowledge(pairing, alert.id, 'notification_failed');
     throw error;
   }
 
+  await Promise.all([acknowledge(pairing, alert.id, 'shown'), notifyClients()]);
+}
+
+async function notifyClients() {
   for (const client of await self.clients.matchAll({ type: 'window' })) {
     client.postMessage({ type: 'companion-alert' });
   }

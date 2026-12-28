@@ -158,7 +158,7 @@ export async function forwardPush(
   try {
     const result = await webPush.sendNotification(subscription, payload, {
       vapidDetails: vapid,
-      TTL: 300,
+      TTL: 30 * 60,
       contentEncoding: 'aes128gcm',
       urgency: 'high',
       timeout: 8000,
