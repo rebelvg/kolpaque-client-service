@@ -23,10 +23,12 @@ class YoutubeClient {
   ): Promise<IYoutubeChannels> {
     const { Youtube } = MongoCollections;
 
-    const cacheData = await Youtube.findOne({
-      endpoint: 'channels',
+    // Separate endpoint namespaces also avoid reusing ambiguous legacy entries.
+    const cacheKey = {
+      endpoint: forHandle ? 'channels:handle' : 'channels:username',
       params: channelName,
-    });
+    };
+    const cacheData = await Youtube.findOne(cacheKey);
 
     let data: any | null = cacheData?.data || null;
     let expireDate = cacheData?.expireDate || new Date();
@@ -65,10 +67,7 @@ class YoutubeClient {
     }
 
     await Youtube.updateOne(
-      {
-        endpoint: 'channels',
-        params: channelName,
-      },
+      cacheKey,
       {
         $set: {
           data,
